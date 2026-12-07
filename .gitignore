@@ -1,0 +1,10 @@
+# Ignore .NET generated files
+**/bin/
+**/obj/
+
+# Ignore Node.js dependencies
+**/node_modules/
+
+# Ignore temporary files
+*.log
+.vs/

@@ -1,152 +1,115 @@
-I read the original OrderController.cs file before making any changes. I noticed that almost all the order-related work is written inside one controller. This makes the code difficult to understand and maintain.
+REFACTOR_NOTES — OrderController.cs
 
-Below are the problems I found and how I plan to improve them.
+## What is in this folder
 
-Problem 1:
-The controller handles order creation, calculations, validation, payment-related work and database operations.
+| Path | What it is |
+|---|---|
+| `PROMPT.md` | The exact prompt I gave the AI to generate the legacy code |
+| `OrderController.cs` (root) | The AI-generated legacy file, saved **as-is, never edited** |
+| `REFACTOR_NOTES.md` | This file — smells found *before* changing any code, and the plan |
+| `OrderApi/` | The refactored API (Controller → Service → Repository, wired with DI) |
+| `OrderApi.Tests/` | 3 unit tests + 1 integration test (`WebApplicationFactory`) |
+| `OrderApi.slnx` | Solution file, so `dotnet test` works from this folder |
 
-Why is this a problem?
-It becomes difficult to manage everything in one file.
+Run everything with:
 
-My fix:
-I will divide the work into separate classes.
+```bash
+dotnet test OrderApi.slnx
+```
 
-2. Business logic is inside the controller
-Calculations for tax, discount, shipping and order totals are written directly inside the controller.
+---
 
-Why is this a problem?
- If business rules change, I have to modify the controller.
+## Part 1 — Smells I found by reading the original (before changing a line)
 
-My fix: I will move these calculations into a service class.
+I read the whole 372-line `OrderController.cs` first. Almost all the order work happens inside **one** action method, `CreateOrder`.
 
-3. Database work is also inside the controller
-The controller directly uses DbContext to get and save data.
+| # | Smell (what I saw) | Where in the original | Consequence (why it matters) | Intended fix |
+|---|---|---|---|---|
+| 1 | **God method** – one action does validation, pricing, coupons, payment, saving, stock and customer updates | Whole `CreateOrder` (~320 lines) | Hard to read, change or test; any change risks breaking something unrelated | Split into Controller (HTTP) / Service (business rules) / Repository (database) |
+| 2 | **Business logic in the controller** – tax, discounts, shipping, totals | Pricing section | Business rules can only be tested by sending HTTP requests | Move to `OrderService` |
+| 3 | **Controller talks to `DbContext` directly** | `_db.Customers…`, `_db.SaveChanges()` | Cannot unit-test without a real database; HTTP layer tied to EF Core | `IOrderRepository` / `OrderRepository`, injected through DI |
+| 4 | **Four empty `catch { }` blocks** | Payment block, order save, stock save, customer save | Failures disappear silently. If saving the order fails, the API still says `success = true` with `orderId = 0` | Remove the `try` where nothing can throw; catch only `DbUpdateException`, log it and rethrow. Global handler returns 500 |
+| 5 | **Sync EF calls inside an `async` method** – `FirstOrDefault()`, `SaveChanges()` | Everywhere | The method is `async` but never `await`s anything (compiler warning CS1998). Each DB call blocks a thread-pool thread, so the API handles fewer requests under load | `FirstOrDefaultAsync`, `ToListAsync`, `SaveChangesAsync` with `await` |
+| 6 | **No `CancellationToken`** | Action signature | If the client disconnects, the server keeps querying the database for nothing | Accept `CancellationToken` in the action and pass it all the way to EF |
+| 7 | **Returns `Task<object>` with anonymous objects** | Every `return new { … }` | No contract for clients, nothing in OpenAPI, typos in property names are not caught by the compiler | `ActionResult<OrderResponse>` + `OrderResponse` record |
+| 8 | **Always HTTP 200**, even for errors (`success = false` in the body) | Validation returns | Clients, proxies and monitoring think failed orders succeeded | 201 Created + `Location` header on success, 400 `ValidationProblemDetails` on bad input, 500 for unexpected errors |
+| 9 | **BUG – null dereference**: `request.CustomerId` and a DB query run *before* `if (request == null)` | Top of `CreateOrder` | A null body crashes with `NullReferenceException`; the null check is dead code | Check for null first (`ArgumentNullException.ThrowIfNull`); `[ApiController]` also returns 400 for an empty body |
+| 10 | **BUG – off-by-one in stock check**: `StockQuantity < line.Quantity - 1` | Product loop | With 4 in stock, an order for 5 is **accepted** → overselling | `StockQuantity < line.Quantity` |
+| 11 | **Four separate `SaveChanges()` calls** (coupon, order, stock, customer) | Coupon block and end of method | Partial saves: the coupon usage is counted even if the order then fails; the order can be saved while the stock is not | Change everything in memory, then save **once** — one `SaveChanges` is one database transaction (all or nothing) |
+| 12 | **N+1 queries** – one product query per order line, then again when reducing stock | Product loop, stock loop | 50 lines = 100+ database round trips | Load all products in one `WHERE Id IN (…)` query |
+| 13 | **Magic numbers and strings** – `0.0825m`, `75`, `9.99m`, `14.99m`, `19.95m`, `200`, `0.03m`, `"EXPRESS"`, `"CARD"`, `"PERCENT"`, `"BackOrder"` | Pricing, shipping, payment | Nobody knows what `0.0825m` means; changing a rule means hunting through code | `OrderRules` and `OrderStatus` constants with names |
+| 14 | **Inconsistent / scattered validation** – some checks return early, some collect errors, the last `if (errorList.Count > 0)` can never be true | Throughout | Hard to know which rules exist; dead code confuses readers | Validation helpers in the service that collect all errors and throw one `OrderValidationException` |
+| 15 | **Pointless `try/catch` around code that cannot throw** (creating a payment reference string) | Payment block | Gives a false feeling of safety and hides real intent | Removed the `try` completely |
+| 16 | **Too many unclear local variables** – 18 variables declared at the top (`notes`, `isVip`, `inventoryUpdated`, `couponWasUsed`…) | Top of method | You must keep the whole method in your head to know what each variable is at any point | Small private methods with clear names (`CalculateShipping`, `BulkDiscountFor`, `ApplyCouponAsync`…) |
+| 17 | **String concatenation for messages** (`notes += product.Name + " may ship later. "`) | Loop and coupon | One long string of warnings that clients cannot use as a list | `List<string>` warnings, returned as an array |
+| 18 | **No logging at all** | Whole file | When something goes wrong in production there is no trace | `ILogger` in controller, service and repository |
+| 19 | **EF entity / internal data mixed with the API shape** | Response built by hand from entity fields | Risk of leaking internal fields (e.g. `InternalNote`) if someone returns the entity | Separate `OrderResponse` DTO |
+| 20 | **Zero tests** | — | No safety net: nobody could refactor this without fear | 3 unit tests + 1 integration test, each pinning a bug from the original |
 
-Why is this a problem? The controller is handling both API requests and database work.
+---
 
-My fix: I will create a repository to handle database operations.
+## Part 2 — What I changed (the refactor)
 
-4. Empty catch blocks
-I found four catch blocks that do not contain any code.
+### New structure
 
-Why is this a problem?
- If an error happens, the application silently ignores it. It becomes difficult to understand what went wrong.
+```
+OrderApi/
+├── Controllers/OrderController.cs     HTTP only: POST /api/orders, GET /api/orders/{id}
+├── Services/IOrderService.cs
+├── Services/OrderService.cs           all business rules
+├── Services/OrderRules.cs             named constants (was: magic numbers)
+├── Repositories/IOrderRepository.cs
+├── Repositories/OrderRepository.cs    all EF Core code
+├── Exceptions/OrderValidationException.cs
+├── Models/  (entities + CreateOrderRequest + OrderResponse)
+├── Data/ApplicationDbContext.cs
+└── Program.cs                         DI registration + global exception handler
+```
 
-My fix:
-I will remove unnecessary catch blocks or handle specific exceptions properly with logging.
+Request flow: `OrderController` → `IOrderService` → `IOrderRepository` → `ApplicationDbContext` → SQLite. Each arrow is a constructor parameter supplied by dependency injection (`AddScoped` in `Program.cs`).
 
-5. Synchronous database methods
-The code uses FirstOrDefault() and SaveChanges() instead of their asynchronous versions.
+### How the empty catches were replaced
 
-Why is this a problem?
- Database operations can block the thread while waiting for a result.
+| Original empty catch | Now |
+|---|---|
+| Around creating the card payment reference | `try` removed — that code cannot throw |
+| Around saving the order | `catch (DbUpdateException ex)` in the repository → **log + `throw;`** |
+| Around saving stock | No separate save any more — part of the single save above |
+| Around saving customer stats | No separate save any more — part of the single save above |
+| *(new)* in the controller | `catch (OrderValidationException)` only → 400. Everything else goes to `UseExceptionHandler()` → logged + 500 ProblemDetails |
 
-My fix:
- I will use FirstOrDefaultAsync() and SaveChangesAsync().
+### Behaviour I kept on purpose
 
-6. Async method is not properly using await
-The method is marked async, but the database operations are not awaited.
+A refactor should change **structure**, not **behaviour**. So the pricing rules are the same as the original: bulk discounts (5 % at 10+, 2 % at 5+), 8.25 % tax on taxable lines, VIP 3 % over 200, shipping 9.99 / 14.99 back-order / free, +19.95 express, coupon rules (case-insensitive code, percent or fixed), price override only for allowed customers, `AwaitingPayment` for invoices, stock reduced by the ordered quantity.
 
-Why is this a problem?
- The method is not getting the benefit of asynchronous database operations.
+### Behaviour I changed on purpose (bug fixes)
 
-My fix: I will use await with asynchronous methods.
+1. Stock check off-by-one fixed.
+2. Null request no longer crashes.
+3. Failures are no longer reported as success.
+4. Coupon usage is only counted when the order is really saved.
+5. Correct HTTP status codes (201 / 400 / 500) instead of always 200.
+6. `ShippingMethod`, `PaymentMethod` and coupon type are compared case-insensitively.
 
-7. Stock quantity calculation has a mistake
-The stock check uses line.Quantity - 1.
+---
 
-Why is this a problem? It may allow an order even when the available stock is one less than the requested quantity.
+## Part 3 — Tests: fail on the original, pass after
 
-My fix: I will compare the available stock directly with the requested quantity.
+| Test | Type | What the original did | Why it now passes |
+|---|---|---|---|
+| `CreateOrder_WhenStockIsOneLessThanQuantity_RejectsOrder` | Unit | Accepted 5 items with 4 in stock (`4 < 4` is false) | Check is `StockQuantity < Quantity` |
+| `CreateOrder_WhenRequestIsNull_ThrowsArgumentNullException` | Unit | `NullReferenceException` on `request.CustomerId` | Null check happens first |
+| `CreateOrder_WhenSavingFails_DoesNotSwallowTheException` | Unit | `catch { }` swallowed the DB error and returned success | Repository logs and rethrows, service does not catch |
+| `PostOrder_WithValidOrder_Returns201WithTypedBodyAndSavesEverything` | Integration (`WebApplicationFactory<Program>`) | Returned **200** with an anonymous object | Returns **201 Created** + `Location` + typed `OrderResponse`; checks that order, stock (10 → 8) and customer `OrderCount` were saved together |
 
-8. Missing null checks
-The code accesses request properties before checking whether the request itself is null.
+The unit tests use a hand-written `FakeOrderRepository`, so they need no database. The integration test starts the real app with a fresh temporary SQLite file per run, so it never touches `orders.db` and can be run again and again.
 
-Why is this a problem? It can cause a NullReferenceException.
+---
 
-My fix: I will check the request before accessing its properties.
+## Part 4 — Things I would do next (out of scope for today)
 
-9. Response types are not clearly defined
-The method returns Task<object> and different anonymous objects.
-
-Why is this a problem?
- It is not easy to understand what response the API will return.
-
-My fix:
- I will use proper response models and typed action results.
-
-10. CancellationToken is missing
-The API does not accept a CancellationToken.
-
-Why is this a problem?
- If a client cancels a request, database operations may continue unnecessarily.
-
-My fix: I will pass CancellationToken to the database operations.
-
-11. Database changes are saved multiple times
-SaveChanges() is called at different places during order creation.
-
-Why is this a problem? Some data may get saved even if a later operation fails.
-
-My fix: I will use a transaction when multiple database changes need to succeed together.
-
-12. Order and stock updates are separate
-The order is saved before all inventory updates are completed.
-
-Why is this a problem?
- The order and product stock information may become incorrect if an operation fails.
-
-My fix: I will handle related updates together using a database transaction.
-
-13. Too many database queries inside loops
-The code fetches product information separately for different order items.
-
-Why is this a problem?** It can increase the number of database calls and affect performance.
-
-My fix:** I will try to fetch the required products together.
-
-14. Hardcoded values
-I noticed values such as tax rates, shipping charges, discounts and quantity limits directly in the code.
-
-Why is this a problem?** Changing these values later will require modifying the code.
-
-My fix:** I will use named constants or configuration for these values.
-
-15. Payment-related work is inside the controller
-Payment-related logic is mixed with order creation.
-
-Why is this a problem?** It makes the controller even more difficult to manage.
-
-My fix:** I will separate this responsibility into a service if needed.
-
-16. Coupon validation needs improvement
-Coupon checking and discount calculations are mixed with the order creation logic.
-
-Why is this a problem?** It makes the code harder to understand and maintain.
-
-My fix:** I will keep coupon validation and discount calculations in the service layer and validate the discount values.
-
-17. Validation is written in different places
-Different checks are performed at different points in the controller.
-
-Why is this a problem?** It makes validation difficult to follow and maintain.
-
-My fix:** I will organize the validation properly and return consistent error responses.
-
-My Refactoring Plan
-
-1. Keep the original OrderController.cs unchanged.
-2. Create separate folders for Controllers, Services, Repositories, Models and Data.
-3. Move order-related business logic into a service.
-4. Move database operations into a repository.
-5. Use dependency injection to connect the classes.
-6. Replace synchronous database methods with asynchronous methods.
-7. Add CancellationToken support.
-8. Use proper response models.
-9. Add logging and proper exception handling.
-10. Use transactions for related database updates.
-11. Write unit tests and an integration test to check the changes.
-
-What I want to achieve
-
-I want to make the code easier to understand, maintain and test. Each class should have its own responsibility instead of keeping everything inside one controller.
+- Use EF Core migrations instead of `EnsureCreated`.
+- Round money values to 2 decimal places in one place.
+- Protect stock with optimistic concurrency (two people buying the last item at the same time).
+- Move payment into its own `IPaymentService` when real payment is added.
+- The brief says "minimal API" but asks for an `OrderController.cs`; I kept the controller style so the before/after comparison is one-to-one.

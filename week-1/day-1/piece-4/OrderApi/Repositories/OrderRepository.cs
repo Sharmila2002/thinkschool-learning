@@ -7,53 +7,60 @@ namespace OrderApi.Repositories;
 public class OrderRepository : IOrderRepository
 {
     private readonly ApplicationDbContext _db;
+    private readonly ILogger<OrderRepository> _logger;
 
-    public OrderRepository(ApplicationDbContext db)
+    public OrderRepository(ApplicationDbContext db, ILogger<OrderRepository> logger)
     {
         _db = db;
+        _logger = logger;
     }
 
-    public async Task<Customer?> GetCustomerAsync(
-        int customerId, CancellationToken cancellationToken)
+    public Task<Customer?> GetCustomerAsync(int customerId, CancellationToken cancellationToken)
     {
-        return await _db.Customers
+        return _db.Customers
             .FirstOrDefaultAsync(c => c.Id == customerId, cancellationToken);
     }
 
-    public async Task<List<Product>> GetProductsAsync(
-        List<int> productIds, CancellationToken cancellationToken)
+    public Task<List<Product>> GetProductsAsync(
+        IReadOnlyCollection<int> productIds, CancellationToken cancellationToken)
     {
-        return await _db.Products
+        return _db.Products
             .Where(p => productIds.Contains(p.Id))
             .ToListAsync(cancellationToken);
     }
 
-    public async Task<Coupon?> GetCouponAsync(
-        string code, CancellationToken cancellationToken)
+    public Task<Coupon?> GetCouponByCodeAsync(string code, CancellationToken cancellationToken)
     {
-        return await _db.Coupons
-            .FirstOrDefaultAsync(c => c.Code == code, cancellationToken);
+        var normalizedCode = code.Trim().ToLower();
+
+        return _db.Coupons
+            .FirstOrDefaultAsync(c => c.Code.ToLower() == normalizedCode, cancellationToken);
     }
 
-    public async Task SaveOrderAsync(
-        Order order,
-        Customer customer,
-        List<Product> products,
-        Coupon? coupon,
-        CancellationToken cancellationToken)
+    public Task<Order?> GetOrderAsync(int orderId, CancellationToken cancellationToken)
     {
-        await using var transaction =
-            await _db.Database.BeginTransactionAsync(cancellationToken);
+        return _db.Orders
+            .AsNoTracking()
+            .Include(o => o.OrderItems)
+            .FirstOrDefaultAsync(o => o.Id == orderId, cancellationToken);
+    }
 
+    public async Task AddOrderAsync(Order order, CancellationToken cancellationToken)
+    {
         _db.Orders.Add(order);
 
-        customer.OrderCount++;
-        customer.LastOrderDate = DateTime.UtcNow;
-
-        if (coupon != null)
-            coupon.UsageCount++;
-
-        await _db.SaveChangesAsync(cancellationToken);
-        await transaction.CommitAsync(cancellationToken);
+        try
+        {
+            await _db.SaveChangesAsync(cancellationToken);
+        }
+        catch (DbUpdateException ex)
+        {
+            // Narrow catch: only database-update failures. We add context to the log
+            // and then RETHROW with `throw;` (keeps the original stack trace).
+            // The legacy code had `catch { }` here and still told the client "success".
+            _logger.LogError(ex,
+                "Saving order for customer {CustomerId} failed", order.CustomerId);
+            throw;
+        }
     }
 }

@@ -144,17 +144,16 @@ A user can make a named collection of quotes (max 50) and add or remove quotes i
 | 400 ProblemDetails on any invariant break | `Middleware/ExceptionHandlingMiddleware.cs` (`catch (DomainException)`) |
 | Extra safety net | unique index on (`CollectionId`, `QuoteId`) in `QuotesDbContext` |
 
-### curl: adding the same quote twice → 400 ProblemDetails
+### How to test: adding the same quote twice → 400 ProblemDetails
 
-- `collection.json`: `{"name":"Morning motivation","ownerId":"sharmila"}`
+With the API running, create a collection, then add the same quote to it twice
+(use ids that exist in your database):
 
 ```
-> curl.exe -i -X POST http://localhost:5000/api/collections -H "Content-Type: application/json" --data "@collection.json"
-(paste output here)
-
-> curl.exe -i -X POST http://localhost:5000/api/collections/1/quotes/3
-(paste output here: 200)
-
-> curl.exe -i -X POST http://localhost:5000/api/collections/1/quotes/3
-(paste output here: 400 Bad Request, application/problem+json, "Quote 3 is already in this collection.")
+curl.exe -i -X POST http://localhost:5000/api/collections -H "Content-Type: application/json" -d "{\"name\":\"Morning motivation\",\"ownerId\":\"sharmila\"}"
+curl.exe -i -X POST http://localhost:5000/api/collections/{collectionId}/quotes/{quoteId}
+curl.exe -i -X POST http://localhost:5000/api/collections/{collectionId}/quotes/{quoteId}
 ```
+
+The first add returns `200 OK`. The second returns `400 Bad Request` with
+`Content-Type: application/problem+json` and `"detail": "Quote {quoteId} is already in this collection."`

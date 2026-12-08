@@ -60,8 +60,7 @@ Piece 5 – AI-Assisted Refactoring and Testing
 
 Start: 6:30 PM · End: 8:00 PM · Status: Done
 
-What I learned so far
-
+What I learned so far:
 How to create a separate Git branch and copy an existing project into a new folder without changing the original.
 The basic idea of the Strategy design pattern and how it separates business rules into different classes.
 How to start using Claude Code for AI-assisted refactoring.

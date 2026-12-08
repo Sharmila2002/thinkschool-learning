@@ -13,3 +13,17 @@ I learned the three dependency injection lifetimes in ASP.NET Core. Singleton cr
 Challenges Faced:
 
 The main challenge was understanding the difference between the three lifetimes and when to use each one. It was also difficult to understand why a singleton holding a scoped DbContext is dangerous, because it can mix data between different requests without showing any error.I verified the work by running the tests and by calling the API with curl, where the addedAt time matched the current UTC time.
+
+Piece 2 – Async and Cancellation (CancellationToken)
+
+Start Time: 3:56 PM
+Completion Time: 5:12 PM
+Tasks Completed: Yes
+
+What I Learned:
+
+I learned why async/await is used: when the code waits for the database, await frees the thread so it can serve other requests instead of standing idle. I learned that a CancellationToken is the "stop" signal that ASP.NET fires when the client closes the request, and that it only works if it is passed through every layer: endpoint, repository and EF Core. I made sure every async method that does I/O takes the CancellationToken as its last parameter, including GetQuotesAsync (page and size became nullable so ct could be last) and WriteProblemAsync in the middleware. The middleware now returns 499 (client closed request) when the client cancels, instead of an empty 200, and still returns 500 if something was cancelled while the client is still there. I also replaced app.Run() with await app.RunAsync() so the main thread is not blocked. I wrote a test with WebApplicationFactory and a slow fake repository: it sends GET /api/collections/1, cancels in the middle, and checks the server answered 499 and the work never completed.
+
+Challenges Faced:
+
+At first I did not understand what async and cancellation were, or what the exercise was asking. It was hard to understand how a test can cancel a request "in the middle" when the real database answers in a millisecond; a fake repository with a 30-second Task.Delay that respects the token solved this. When running the app, port 5000 was already in use by another running instance. When pushing, GitHub had newer commits, so I had to pull with rebase and fix a modify/delete conflict on day-2/piece-1/README.md. I verified the work with dotnet test (13 tests passed) and by calling the quotes and collections endpoints with curl.

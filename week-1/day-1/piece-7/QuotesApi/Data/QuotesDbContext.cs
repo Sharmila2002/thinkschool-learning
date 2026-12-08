@@ -31,6 +31,11 @@ public class QuotesDbContext : DbContext
                 items.HasKey("Id");
                 items.Property(i => i.QuoteId).IsRequired();
                 items.Property(i => i.AddedAt).IsRequired();
+
+                // Safety net in the database: even if two requests race past the
+                // aggregate's duplicate check at the same moment, the DB refuses
+                // a second row with the same (CollectionId, QuoteId).
+                items.HasIndex("CollectionId", nameof(CollectionItem.QuoteId)).IsUnique();
             });
 
             entity.Navigation(c => c.Items).UsePropertyAccessMode(

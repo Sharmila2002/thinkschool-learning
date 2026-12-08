@@ -75,7 +75,8 @@ namespace QuotesApi.Migrations
 
                             b1.HasKey("Id");
 
-                            b1.HasIndex("CollectionId");
+                            b1.HasIndex("CollectionId", "QuoteId")
+                                .IsUnique();
 
                             b1.ToTable("CollectionItem");
 

@@ -28,6 +28,9 @@ public class CollectionRepository : ICollectionRepository
 
     public async Task Update(Collection collection, CancellationToken ct)
     {
+        // The collection was loaded by GetById on this same DbContext, so EF is
+        // already tracking it and has noticed the added/removed items.
+        // Saving is enough; calling _db.Update() would mark every row as changed.
         await _db.SaveChangesAsync(ct);
     }
 

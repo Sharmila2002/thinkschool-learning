@@ -1,128 +1,101 @@
-using Microsoft.AspNetCore.Mvc;
+using QuotesApi.Contracts;
 using QuotesApi.Models;
 using QuotesApi.Repositories;
-using Microsoft.AspNetCore.Builder;
-using Microsoft.AspNetCore.Routing;
+
 namespace QuotesApi.Extensions;
 
 public static class QuoteEndpointsExtensions
 {
+    private const int DefaultPageSize = 10;
+    private const int MaxPageSize = 100;
+    private const int MaxAuthorLength = 100;
+    private const int MaxTextLength = 1000;
+
     public static IEndpointRouteBuilder MapQuoteEndpoints(this IEndpointRouteBuilder app)
     {
         var group = app.MapGroup("/api/quotes");
 
-        group.MapGet("/", async (
-            int page, int size, IQuoteRepository repo, CancellationToken ct) =>
-        {
-            if (page < 1 || size < 1 || size > 100)
-                return Results.ValidationProblem(new Dictionary<string, string[]>
-                {
-                    ["pagination"] = ["Page must be positive and size must be between 1 and 100."]
-                });
+        group.MapGet("/", GetQuotesAsync);
+        group.MapPost("/", CreateQuoteAsync);
+        group.MapGet("/{id:int}", GetQuoteByIdAsync);
+        group.MapDelete("/{id:int}", DeleteQuoteAsync);
 
-            var quotes = await repo.GetAllAsync(page, size, ct);
-            return Results.Ok(quotes);
-        });
-
-        group.MapPost("/", async (
-            [FromBody] Quote quote, IQuoteRepository repo,
-            ILogger<Program> logger, CancellationToken ct) =>
-        {
-            var errors = new Dictionary<string, string[]>();
-            if (string.IsNullOrWhiteSpace(quote.Author))
-                errors["author"] = ["Author is required."];
-            if (string.IsNullOrWhiteSpace(quote.Text))
-                errors["text"] = ["Quote text is required."];
-
-            if (errors.Count > 0)
-                return Results.ValidationProblem(errors);
-
-            var created = await repo.AddAsync(quote, ct);
-            logger.LogInformation("Quote {QuoteId} created", created.Id);
-            return Results.Created($"/api/quotes/{created.Id}", created);
-        });
-
-        group.MapGet("/{id:int}", async (
-            int id, IQuoteRepository repo, CancellationToken ct) =>
-        {
-            var quote = await repo.GetByIdAsync(id, ct);
-            return quote is null ? Results.NotFound() : Results.Ok(quote);
-        });
-
-        group.MapDelete("/{id:int}", async (
-            int id, IQuoteRepository repo, CancellationToken ct) =>
-        {
-            var deleted = await repo.DeleteAsync(id, ct);
-            return deleted ? Results.NoContent() : Results.NotFound();
-        });
-var collections = app.MapGroup("/api/collections");
-
-collections.MapPost("/", async (
-    string name,
-    string ownerId,
-    ICollectionRepository repo,
-    CancellationToken ct) =>
-{
-    try
-    {
-        var collection = new Collection(name, ownerId);
-        await repo.Add(collection, ct);
-
-        return Results.Created(
-            $"/api/collections/{collection.Id}", collection);
-    }
-    catch (ArgumentException ex)
-    {
-        return Results.BadRequest(new { error = ex.Message });
-    }
-});
-
-collections.MapPost("/{id:int}/quotes/{quoteId:int}", async (
-    int id,
-    int quoteId,
-    ICollectionRepository repo,
-    CancellationToken ct) =>
-{
-    var collection = await repo.GetById(id, ct);
-
-    if (collection is null)
-        return Results.NotFound();
-
-    try
-    {
-        collection.AddItem(quoteId);
-        await repo.Update(collection, ct);
-        return Results.Ok(collection);
-    }
-    catch (ArgumentException ex)
-    {
-        return Results.BadRequest(new { error = ex.Message });
-    }
-catch (InvalidOperationException ex)
-{
-    return Results.Problem(
-        statusCode: 400,
-        title: "Collection invariant violated",
-        detail: ex.Message);
-}
-});
-
-collections.MapDelete("/{id:int}/quotes/{quoteId:int}", async (
-    int id,
-    int quoteId,
-    ICollectionRepository repo,
-    CancellationToken ct) =>
-{
-    var collection = await repo.GetById(id, ct);
-
-    if (collection is null)
-        return Results.NotFound();
-
-    collection.RemoveItem(quoteId);
-    await repo.Update(collection, ct);
-
-    return Results.NoContent();
-});
         return app;
     }
+
+    // page and size have defaults, so a missing value is not a binding failure.
+    private static async Task<IResult> GetQuotesAsync(
+        IQuoteRepository repo,
+        CancellationToken ct,
+        int page = 1,
+        int size = DefaultPageSize)
+    {
+        var errors = new Dictionary<string, string[]>();
+
+        if (page < 1)
+            errors["page"] = ["Page must be 1 or greater."];
+
+        if (size < 1 || size > MaxPageSize)
+            errors["size"] = [$"Size must be between 1 and {MaxPageSize}."];
+
+        if (errors.Count > 0)
+            return Results.ValidationProblem(errors);
+
+        var (items, totalCount) = await repo.GetPageAsync(page, size, ct);
+
+        return Results.Ok(new PagedResult<Quote>(items, page, size, totalCount));
+    }
+
+    private static async Task<IResult> CreateQuoteAsync(
+        CreateQuoteRequest request,
+        IQuoteRepository repo,
+        CancellationToken ct)
+    {
+        var errors = new Dictionary<string, string[]>();
+
+        if (string.IsNullOrWhiteSpace(request.Author))
+            errors["author"] = ["Author is required."];
+        else if (request.Author.Trim().Length > MaxAuthorLength)
+            errors["author"] = [$"Author must be {MaxAuthorLength} characters or fewer."];
+
+        if (string.IsNullOrWhiteSpace(request.Text))
+            errors["text"] = ["Quote text is required."];
+        else if (request.Text.Trim().Length > MaxTextLength)
+            errors["text"] = [$"Quote text must be {MaxTextLength} characters or fewer."];
+
+        if (errors.Count > 0)
+            return Results.ValidationProblem(errors);
+
+        var quote = new Quote
+        {
+            Author = request.Author!.Trim(),
+            Text = request.Text!.Trim()
+        };
+
+        var created = await repo.AddAsync(quote, ct);
+
+        return Results.Created($"/api/quotes/{created.Id}", created);
+    }
+
+    private static async Task<IResult> GetQuoteByIdAsync(
+        int id, IQuoteRepository repo, CancellationToken ct)
+    {
+        var quote = await repo.GetByIdAsync(id, ct);
+
+        return quote is null ? QuoteNotFound(id) : Results.Ok(quote);
+    }
+
+    private static async Task<IResult> DeleteQuoteAsync(
+        int id, IQuoteRepository repo, CancellationToken ct)
+    {
+        var deleted = await repo.DeleteAsync(id, ct);
+
+        return deleted ? Results.NoContent() : QuoteNotFound(id);
+    }
+
+    private static IResult QuoteNotFound(int id) =>
+        Results.Problem(
+            statusCode: StatusCodes.Status404NotFound,
+            title: "Quote not found",
+            detail: $"No quote exists with id {id}.");
 }

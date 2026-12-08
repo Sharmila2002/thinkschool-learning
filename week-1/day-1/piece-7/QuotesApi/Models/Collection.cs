@@ -1,10 +1,32 @@
 namespace QuotesApi.Models;
 
+/// <summary>
+/// Aggregate root: a named, shareable set of quotes owned by a user.
+/// Every change to the collection (and its items) must go through the methods
+/// on this class, so the rules below can never be skipped.
+/// </summary>
 public class Collection
 {
-    private List<CollectionItem> _items = new();
+    public const int MinNameLength = 3;
+    public const int MaxNameLength = 80;
+    public const int MaxItems = 50;
 
+    // The real list is private. Outside code only sees a read-only view,
+    // so nobody can call .Add() on it and bypass AddItem().
+    private readonly List<CollectionItem> _items = new();
+
+    // Used only by EF Core when it loads a collection from the database.
     private Collection() { }
+
+    public Collection(string? name, string? ownerId)
+    {
+        Name = ValidateName(name);
+
+        if (string.IsNullOrWhiteSpace(ownerId))
+            throw new DomainException("OwnerId is required.");
+
+        OwnerId = ownerId.Trim();
+    }
 
     public int Id { get; private set; }
     public string Name { get; private set; } = string.Empty;
@@ -12,37 +34,39 @@ public class Collection
 
     public IReadOnlyCollection<CollectionItem> Items => _items.AsReadOnly();
 
-    public Collection(string name, string ownerId)
-    {
-        if (string.IsNullOrWhiteSpace(name) || name.Length < 3 || name.Length > 80)
-            throw new ArgumentException("Collection name must be between 3 and 80 characters.");
-
-        if (string.IsNullOrWhiteSpace(ownerId))
-            throw new ArgumentException("OwnerId is required.");
-
-        Name = name;
-        OwnerId = ownerId;
-    }
-
     public void AddItem(int quoteId)
     {
         if (quoteId <= 0)
-            throw new ArgumentException("Invalid QuoteId.");
-
-        if (_items.Count >= 50)
-            throw new InvalidOperationException("A collection cannot contain more than 50 quotes.");
+            throw new DomainException("QuoteId must be a positive number.");
 
         if (_items.Any(item => item.QuoteId == quoteId))
-            throw new InvalidOperationException("Duplicate quotes are not allowed.");
+            throw new DomainException($"Quote {quoteId} is already in this collection.");
+
+        if (_items.Count >= MaxItems)
+            throw new DomainException($"A collection cannot contain more than {MaxItems} quotes.");
 
         _items.Add(new CollectionItem(quoteId, DateTime.UtcNow));
     }
 
-    public void RemoveItem(int quoteId)
+    /// <returns>true if the quote was in the collection and got removed, false if it was not there.</returns>
+    public bool RemoveItem(int quoteId)
     {
         var item = _items.FirstOrDefault(item => item.QuoteId == quoteId);
+        if (item is null)
+            return false;
 
-        if (item != null)
-            _items.Remove(item);
+        _items.Remove(item);
+        return true;
+    }
+
+    private static string ValidateName(string? name)
+    {
+        var trimmed = name?.Trim() ?? string.Empty;
+
+        if (trimmed.Length < MinNameLength || trimmed.Length > MaxNameLength)
+            throw new DomainException(
+                $"Collection name must be between {MinNameLength} and {MaxNameLength} characters (not counting leading/trailing spaces).");
+
+        return trimmed;
     }
 }

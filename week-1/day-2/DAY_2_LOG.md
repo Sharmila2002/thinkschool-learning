@@ -27,3 +27,17 @@ I learned why async/await is used: when the code waits for the database, await f
 Challenges Faced:
 
 At first I did not understand what async and cancellation were, or what the exercise was asking. It was hard to understand how a test can cancel a request "in the middle" when the real database answers in a millisecond; a fake repository with a 30-second Task.Delay that respects the token solved this. When running the app, port 5000 was already in use by another running instance. When pushing, GitHub had newer commits, so I had to pull with rebase and fix a modify/delete conflict on day-2/piece-1/README.md. I verified the work with dotnet test (13 tests passed) and by calling the quotes and collections endpoints with curl.
+
+Piece 3 – Domain Tests for the Collection Aggregate
+
+Start Time: 5.30 PM
+Completion Time: 6.27 PM
+Tasks Completed: Yes
+
+What I Learned:
+
+I learned how to test business rules directly on the Collection class, without a database or web server. I made a Tests.Domain project with 6 tests, one for each rule: empty name, name too long, more than 50 quotes, duplicate quote, removing a missing quote, and add then remove. I also changed RemoveItem to throw an error when the quote is not in the collection.
+
+Challenges Faced:
+
+It was hard at first to understand how domain tests are different from API tests. After changing RemoveItem, the DELETE endpoint would have returned 400 instead of 404, so I added a Contains check to keep it at 404. All 6 tests passed.
